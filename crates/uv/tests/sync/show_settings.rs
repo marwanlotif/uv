@@ -303,8 +303,14 @@ fn pip_compile_baseline() {
                 {},
             ),
             build_options: BuildOptions {
-                no_binary: None,
-                no_build: None,
+                no_binary: NoBinary {
+                    all: false,
+                    packages: [],
+                },
+                no_build: NoBuild {
+                    all: false,
+                    packages: [],
+                },
             },
             allow_empty_requirements: false,
             strict: false,
@@ -711,8 +717,14 @@ fn pip_install_baseline() {
                 {},
             ),
             build_options: BuildOptions {
-                no_binary: None,
-                no_build: None,
+                no_binary: NoBinary {
+                    all: false,
+                    packages: [],
+                },
+                no_build: NoBuild {
+                    all: false,
+                    packages: [],
+                },
             },
             allow_empty_requirements: false,
             strict: false,
@@ -850,8 +862,14 @@ fn lock_baseline() {
         ),
         settings: ResolverSettings {
             build_options: BuildOptions {
-                no_binary: None,
-                no_build: None,
+                no_binary: NoBinary {
+                    all: false,
+                    packages: [],
+                },
+                no_build: NoBuild {
+                    all: false,
+                    packages: [],
+                },
             },
             config_setting: ConfigSettings(
                 {},
@@ -989,8 +1007,14 @@ fn version_baseline() {
         settings: ResolverInstallerSettings {
             resolver: ResolverSettings {
                 build_options: BuildOptions {
-                    no_binary: None,
-                    no_build: None,
+                    no_binary: NoBinary {
+                        all: false,
+                        packages: [],
+                    },
+                    no_build: NoBuild {
+                        all: false,
+                        packages: [],
+                    },
                 },
                 config_setting: ConfigSettings(
                     {},
@@ -1170,8 +1194,14 @@ fn tool_install_baseline() {
         settings: ResolverInstallerSettings {
             resolver: ResolverSettings {
                 build_options: BuildOptions {
-                    no_binary: None,
-                    no_build: None,
+                    no_binary: NoBinary {
+                        all: false,
+                        packages: [],
+                    },
+                    no_build: NoBuild {
+                        all: false,
+                        packages: [],
+                    },
                 },
                 config_setting: ConfigSettings(
                     {},
