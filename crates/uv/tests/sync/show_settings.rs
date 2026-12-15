@@ -1255,6 +1255,7 @@ fn tool_install_baseline() {
             compile_bytecode: false,
             reinstall: None,
         },
+        build_overrides: {},
         force: false,
         editable: false,
         install_mirrors: PythonInstallMirrors {
