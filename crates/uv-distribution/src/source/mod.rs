@@ -2576,7 +2576,7 @@ impl<'a, T: BuildContext> SourceDistributionBuilder<'a, T> {
             _ => None,
         };
 
-        let archive = with_download_limit(reader, expected_size, source, async |reader| {
+        let archive = with_download_limit(reader, expected_size, 0, source, async |reader| {
             ValidatedSourceArchive::extract(
                 reader.compat(),
                 source,

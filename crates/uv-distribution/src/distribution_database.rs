@@ -919,7 +919,7 @@ impl<'a, Context: BuildContext> DistributionDatabase<'a, Context> {
                 .map_err(Error::CacheWrite)?;
 
                 let (mut extracted, actual_size) =
-                    with_download_limit(reader, expected_size, dist, async |reader| {
+                    with_download_limit(reader, expected_size, 0, dist, async |reader| {
                         let mut hasher = HashReader::new(reader.compat(), &mut hashers);
                         let extracted = match progress {
                             Some((reporter, progress)) => {
@@ -1261,17 +1261,25 @@ impl<'a, Context: BuildContext> DistributionDatabase<'a, Context> {
                 .into_async_read();
 
             // Keep the byte count even when the copy fails so we can resume an interrupted response.
-            let (copy_result, response_size) = {
-                let mut hasher = HashReader::new(reader.compat(), &mut hashers);
-                let result = match progress {
-                    Some((reporter, progress)) => {
-                        let mut reader = ProgressReader::new(&mut hasher, progress, &**reporter);
-                        tokio::io::copy(&mut reader, &mut writer).await
-                    }
-                    None => tokio::io::copy(&mut hasher, &mut writer).await,
-                };
-                (result, hasher.bytes_read())
-            };
+            let (copy_result, response_size) = with_download_limit(
+                reader,
+                expected_size,
+                bytes_retrieved,
+                dist,
+                async |reader| {
+                    let mut hasher = HashReader::new(reader.compat(), &mut hashers);
+                    let result = match progress {
+                        Some((reporter, progress)) => {
+                            let mut reader =
+                                ProgressReader::new(&mut hasher, progress, &**reporter);
+                            tokio::io::copy(&mut reader, &mut writer).await
+                        }
+                        None => tokio::io::copy(&mut hasher, &mut writer).await,
+                    };
+                    Ok::<_, Error>((result, hasher.bytes_read()))
+                },
+            )
+            .await?;
             bytes_retrieved += response_size;
 
             let interrupted = copy_result.is_err();
