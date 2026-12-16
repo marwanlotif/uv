@@ -23,6 +23,7 @@ use uv_cache_info::{CacheInfo, Timestamp};
 use uv_client::{
     CacheControl, CachedClientError, Connectivity, DataWithCachePolicy,
     ErrorKind as ClientErrorKind, ProblemDetails, RegistryClient, RequestBuilder, RetryState,
+    with_download_limit,
 };
 use uv_distribution_filename::WheelFilename;
 use uv_distribution_types::{
@@ -32,7 +33,7 @@ use uv_distribution_types::{
     parse_url_hashes,
 };
 use uv_extract::dirhash::{DirectoryDigest, HashedFile};
-use uv_extract::hash::Hasher;
+use uv_extract::hash::{HashReader, Hasher};
 use uv_fs::{LockedFile, write_atomic};
 use uv_git::Fetch;
 use uv_metadata::read_archive_wheel_variant;
@@ -909,7 +910,6 @@ impl<'a, Context: BuildContext> DistributionDatabase<'a, Context> {
                 // Create a hasher for each hash algorithm.
                 let algorithms = verifier.algorithms_with(HTTP_DEFAULT_HASH_ALGORITHMS);
                 let mut hashers = algorithms.into_iter().map(Hasher::from).collect::<Vec<_>>();
-                let mut hasher = uv_extract::hash::HashReader::new(reader.compat(), &mut hashers);
 
                 // Download and unzip the wheel to a temporary directory.
                 let extractor = WheelExtractor::new(
@@ -918,22 +918,23 @@ impl<'a, Context: BuildContext> DistributionDatabase<'a, Context> {
                 )
                 .map_err(Error::CacheWrite)?;
 
-                let mut extracted = match progress {
-                    Some((reporter, progress)) => {
-                        let mut reader = ProgressReader::new(&mut hasher, progress, &**reporter);
-                        extractor
-                            .extract_streaming(&mut reader)
-                            .await
-                            .map_err(|err| Error::Extract(filename.to_string(), err))?
-                    }
-                    None => extractor
-                        .extract_streaming(&mut hasher)
-                        .await
-                        .map_err(|err| Error::Extract(filename.to_string(), err))?,
-                };
-                // Exhaust the reader to compute the hashes.
-                hasher.finish().await.map_err(Error::HashExhaustion)?;
-                let actual_size = hasher.bytes_read();
+                let (mut extracted, actual_size) =
+                    with_download_limit(reader, expected_size, dist, async |reader| {
+                        let mut hasher = HashReader::new(reader.compat(), &mut hashers);
+                        let extracted = match progress {
+                            Some((reporter, progress)) => {
+                                let mut reader =
+                                    ProgressReader::new(&mut hasher, progress, &**reporter);
+                                extractor.extract_streaming(&mut reader).await
+                            }
+                            None => extractor.extract_streaming(&mut hasher).await,
+                        }
+                        .map_err(|err| Error::Extract(filename.to_string(), err))?;
+                        // The ZIP reader may leave trailing bytes outside the last entry.
+                        hasher.finish().await.map_err(Error::HashExhaustion)?;
+                        Ok::<_, Error>((extracted, hasher.bytes_read()))
+                    })
+                    .await?;
                 Self::validate_size(dist, expected_size, actual_size)?;
                 let computed_hashes = Self::validate_hashes(dist, &verifier, hashers)?;
 
@@ -1258,7 +1259,7 @@ impl<'a, Context: BuildContext> DistributionDatabase<'a, Context> {
                 .bytes_stream()
                 .map_err(|err| self.handle_response_errors(err))
                 .into_async_read();
-            let mut hasher = uv_extract::hash::HashReader::new(reader.compat(), &mut hashers);
+            let mut hasher = HashReader::new(reader.compat(), &mut hashers);
 
             // Drain the response. This could be a partial response or a full one.
             // Note that the partial response here can take several forms: it can be an interrupted
@@ -1548,7 +1549,7 @@ impl<'a, Context: BuildContext> DistributionDatabase<'a, Context> {
             let verifier = hash_policy.for_download(index_hashes);
             let algorithms = verifier.algorithms_with(output_hash);
             let mut hashers = algorithms.into_iter().map(Hasher::from).collect::<Vec<_>>();
-            let mut hasher = uv_extract::hash::HashReader::new(file, &mut hashers);
+            let mut hasher = HashReader::new(file, &mut hashers);
 
             // Unzip the wheel to a temporary directory.
             let mut extracted = extractor

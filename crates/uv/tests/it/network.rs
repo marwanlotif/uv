@@ -1661,11 +1661,45 @@ fn remote_wheel_metadata_error_redacts_url() {
     ");
 }
 
+/// The locked hash covers a complete wheel. The server appends a byte and stalls,
+/// so uv must check for trailing data without waiting for EOF.
+#[cfg(feature = "test-python")]
+#[test]
+fn oversized_streaming_wheel() -> Result<()> {
+    let context = uv_test::test_context!("3.12");
+    let mut wheel = context.read_bytes(
+        context
+            .workspace_root
+            .join("test/links/build_tag-1.0.0-1-py2.py3-none-any.whl"),
+    );
+    let hash = hex::encode(Sha256::digest(&wheel));
+    wheel.push(0);
+    let wheel = Bytes::from(wheel);
+    let (server, _guard) = streaming_server(move |_| {
+        hyper::Response::builder().body(delayed_body(wheel.clone(), Duration::from_mins(1)))
+    });
+    write_wheel_lockfile(&context, &server, 932, &hash)?;
+
+    uv_snapshot!(context.filters(), context.pip_sync()
+        .args(["--preview", "pylock.toml"])
+        .env(EnvVars::UV_HTTP_TIMEOUT, "1")
+        .env(EnvVars::UV_HTTP_RETRIES, "0")
+        .env(EnvVars::RUST_LOG, "warn"), @"
+    exit_code: 1 (failure)
+    ----- stderr -----
+    error: Failed to download `build-tag @ http://[LOCALHOST]/build_tag-1.0.0-1-py2.py3-none-any.whl`
+      cause: Size mismatch for `build-tag @ http://[LOCALHOST]/build_tag-1.0.0-1-py2.py3-none-any.whl`: expected 932 bytes, but downloaded more
+    ");
+    Ok(())
+}
+
 #[test]
 fn direct_url_content_length_mismatch() -> Result<()> {
     let context = uv_test::test_context!("3.12");
     let (server, _guard, requests, hash) = wheel_server(&context, RangeResponse::NotAdvertised, 1);
-    write_wheel_lockfile(&context, &server, 1, &hash)?;
+    // The server sends half the wheel before disconnecting. Keep the limit above
+    // that so uv reaches the Content-Length check on the disk fallback.
+    write_wheel_lockfile(&context, &server, 900, &hash)?;
 
     uv_snapshot!(context.filters(), context
         .pip_sync()
@@ -1679,7 +1713,7 @@ fn direct_url_content_length_mismatch() -> Result<()> {
     ----- stderr -----
     WARN Streaming failed for `build-tag @ http://[LOCALHOST]/build_tag-1.0.0-1-py2.py3-none-any.whl`; downloading wheel to disk (I/O operation failed during extraction)
     error: Failed to download `build-tag @ http://[LOCALHOST]/build_tag-1.0.0-1-py2.py3-none-any.whl`
-      cause: Content-Length mismatch for `build-tag @ http://[LOCALHOST]/build_tag-1.0.0-1-py2.py3-none-any.whl`: expected 1 byte, but the server advertised 932 bytes
+      cause: Content-Length mismatch for `build-tag @ http://[LOCALHOST]/build_tag-1.0.0-1-py2.py3-none-any.whl`: expected 900 bytes, but the server advertised 932 bytes
     ");
     // The first fallback response fails on its headers without consuming a full-download retry.
     assert_eq!(requests.full.load(Ordering::Relaxed), 3);
