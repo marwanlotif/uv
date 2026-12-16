@@ -1344,6 +1344,37 @@ async fn index_wheel_metadata_read_timeout() {
     ");
 }
 
+/// Without a metadata sidecar or range support, the resolver streams the wheel to find METADATA.
+/// Reject the extra byte even if the server stalls before uv can read the entry.
+#[cfg(feature = "test-python")]
+#[test]
+fn oversized_wheel_metadata_stream() {
+    let context = uv_test::test_context!("3.12");
+    let filename = "build_tag-1.0.0-1-py2.py3-none-any.whl";
+    let wheel =
+        Bytes::from(context.read_bytes(context.workspace_root.join("test/links").join(filename)));
+    let (server, _guard) = streaming_server(move |request| {
+        if request.uri().path() == "/build-tag/" {
+            let index = format!(r#"<a href="/{filename}" data-size="100">{filename}</a>"#);
+            return hyper::Response::builder()
+                .header(CONTENT_TYPE, "text/html")
+                .body(http_body_util::Full::new(Bytes::from(index)).boxed());
+        }
+        hyper::Response::builder().body(delayed_body(wheel.slice(..101), Duration::from_mins(1)))
+    });
+
+    uv_snapshot!(context.filters(), context.pip_install()
+        .env_remove(EnvVars::UV_EXCLUDE_NEWER)
+        .arg("build-tag==1.0.0")
+        .arg("--index-url").arg(server)
+        .env(EnvVars::UV_HTTP_TIMEOUT, "1")
+        .env(EnvVars::UV_HTTP_RETRIES, "0"), @"
+    exit_code: 1 (failure)
+    ----- stderr -----
+    error: Size mismatch for `http://[LOCALHOST]/build_tag-1.0.0-1-py2.py3-none-any.whl`: expected 100 bytes, but downloaded more
+    ");
+}
+
 #[tokio::test]
 async fn retry_read_timeout_stream() {
     let context = uv_test::test_context!("3.12").with_fast_http_retry();
