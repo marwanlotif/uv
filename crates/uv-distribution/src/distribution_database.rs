@@ -1259,27 +1259,20 @@ impl<'a, Context: BuildContext> DistributionDatabase<'a, Context> {
                 .bytes_stream()
                 .map_err(|err| self.handle_response_errors(err))
                 .into_async_read();
-            let mut hasher = HashReader::new(reader.compat(), &mut hashers);
 
-            // Drain the response. This could be a partial response or a full one.
-            // Note that the partial response here can take several forms: it can be an interrupted
-            // request *or* it can be a `206 Partial Content`.
-            let copy_result = match progress {
-                Some((reporter, progress)) => {
-                    // Wrap the reader in a progress reporter. This will report 100%
-                    // progress once the download is complete, before the wheel is unzipped.
-                    let mut reader = ProgressReader::new(&mut hasher, progress, &**reporter);
-
-                    tokio::io::copy(&mut reader, &mut writer)
-                        .await
-                        .map_err(Error::CacheWrite)
-                }
-                None => tokio::io::copy(&mut hasher, &mut writer)
-                    .await
-                    .map_err(Error::CacheWrite),
+            // Keep the byte count even when the copy fails so we can resume an interrupted response.
+            let (copy_result, response_size) = {
+                let mut hasher = HashReader::new(reader.compat(), &mut hashers);
+                let result = match progress {
+                    Some((reporter, progress)) => {
+                        let mut reader = ProgressReader::new(&mut hasher, progress, &**reporter);
+                        tokio::io::copy(&mut reader, &mut writer).await
+                    }
+                    None => tokio::io::copy(&mut hasher, &mut writer).await,
+                };
+                (result, hasher.bytes_read())
             };
-
-            bytes_retrieved += hasher.bytes_read();
+            bytes_retrieved += response_size;
 
             let interrupted = copy_result.is_err();
             let err = match copy_result {
@@ -1300,7 +1293,7 @@ impl<'a, Context: BuildContext> DistributionDatabase<'a, Context> {
                         return Err(Error::MismatchedRangeSize {
                             distribution: dist.to_string(),
                             expected: range.last_byte - range.first_byte + 1,
-                            actual: hasher.bytes_read(),
+                            actual: response_size,
                         });
                     }
 
@@ -1320,9 +1313,8 @@ impl<'a, Context: BuildContext> DistributionDatabase<'a, Context> {
                         "Range response did not complete the download",
                     ))
                 }
-                // Draining the response failed, potentially because the connection was interrupted.
-                // Like above, we don't return this error until we know how we want to treat it.
-                Err(err) => err,
+                // A failed copy may still be resumable.
+                Err(err) => Error::CacheWrite(err),
             };
 
             // At this point we have *some* error state: either a synthetic error (from a
