@@ -34,16 +34,16 @@ To choose which stores uv trusts, use
 [`UV_TLS_CA_STORE`](../../reference/environment.md#uv_tls_ca_store), or configure
 [`tls-ca-store`](../../reference/settings.md#tls-ca-store) in `uv.toml`.
 
+Use `system` to trust the operating system's store, `bundled` to trust Mozilla's roots, or
+`system,bundled` to trust both. In `uv.toml`, use a string for one store (`tls-ca-store = "system"`)
+or a list for both (`tls-ca-store = ["system", "bundled"]`). The order of the stores does not
+matter.
+
 For example, if your organization installs a private CA in the system store for a corporate
-proxy, run `uv sync --tls-ca-store system` or set `tls-ca-store = "system"` in `uv.toml`.
-You can also select the system store with
+proxy, run `uv sync --tls-ca-store system`. You can also select the system store with
 [`--system-certs`](../../reference/cli.md#uv-sync--system-certs),
 [`UV_SYSTEM_CERTS=true`](../../reference/environment.md#uv_system_certs), or
 [`system-certs = true`](../../reference/settings.md#system-certs) in `uv.toml`.
-
-To trust both the private CA and the bundled Mozilla roots, use
-`uv sync --tls-ca-store system,bundled` or set `tls-ca-store = ["system", "bundled"]` in
-`uv.toml`. The order of the stores does not matter.
 
 !!! warning
 
@@ -66,9 +66,6 @@ When using the system store, uv relies on
 [`rustls-platform-verifier`](https://github.com/rustls/rustls-platform-verifier). On macOS and
 Windows, it delegates certificate verification to the operating system. On Linux, it loads the
 system roots and verifies certificates with `webpki`.
-
-Git uses its own CA configuration for HTTPS fetches. Cloud credential providers may use a
-separate HTTP client with its own trusted roots to request tokens.
 
 ## Custom certificates
 
