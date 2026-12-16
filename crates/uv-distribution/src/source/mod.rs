@@ -25,7 +25,7 @@ use uv_cache::{Cache, CacheBucket, CacheEntry, CacheShard, Removal, WheelCache};
 use uv_cache_info::CacheInfo;
 use uv_client::{
     BaseClientBuilder, CacheControl, CachedClientError, Connectivity, DataWithCachePolicy,
-    RegistryClient, RetryState,
+    RegistryClient, RetryState, with_download_limit,
 };
 use uv_configuration::{BuildKind, BuildOutput, NoSources};
 use uv_distribution_filename::{SourceDistExtension, WheelFilename};
@@ -2576,19 +2576,22 @@ impl<'a, T: BuildContext> SourceDistributionBuilder<'a, T> {
             _ => None,
         };
 
-        let archive = ValidatedSourceArchive::extract(
-            reader.compat(),
-            source,
-            ext,
-            self.build_context.cache(),
-            self.build_context.tar_backend(),
-            ArchiveValidation {
-                extra_algorithms: &HTTP_DEFAULT_HASH_ALGORITHMS,
-                hash_policy,
-                existing_hashes,
-                expected_size,
-            },
-        )
+        let archive = with_download_limit(reader, expected_size, source, async |reader| {
+            ValidatedSourceArchive::extract(
+                reader.compat(),
+                source,
+                ext,
+                self.build_context.cache(),
+                self.build_context.tar_backend(),
+                ArchiveValidation {
+                    extra_algorithms: &HTTP_DEFAULT_HASH_ALGORITHMS,
+                    hash_policy,
+                    existing_hashes,
+                    expected_size,
+                },
+            )
+            .await
+        })
         .instrument(info_span!("download_source_dist", source_dist = %source))
         .await?;
         let metadata = archive.persist(target).await?;
