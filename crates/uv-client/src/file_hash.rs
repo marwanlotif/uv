@@ -7,13 +7,15 @@ use uv_extract::hash::{HashReader, Hasher};
 use uv_pypi_types::{HashAlgorithm, HashDigest};
 use uv_redacted::SafeUrl;
 
-use crate::{RegistryClient, WrappedReqwestError};
+use crate::{DownloadTooLarge, RegistryClient, WrappedReqwestError, with_download_limit};
 
 /// An error while reading or downloading a distribution file to compute its hash.
 #[derive(Debug, thiserror::Error)]
 pub enum FileHashError {
     #[error("Failed to convert URL to path")]
     UrlToPath,
+    #[error(transparent)]
+    DownloadTooLarge(#[from] DownloadTooLarge),
     // Request and status errors use `WrappedReqwestError`, while errors reading the response body
     // use `io::Error`. Both are download failures.
     #[error("Failed to download `{0}` to compute missing hashes")]
@@ -26,7 +28,11 @@ pub enum FileHashError {
 
 impl RegistryClient {
     /// Read or download a file and compute its SHA-256 digest without extracting its contents.
-    pub async fn hash_file(&self, url: &SafeUrl) -> Result<HashDigest, FileHashError> {
+    pub async fn hash_file(
+        &self,
+        url: &SafeUrl,
+        download_limit: Option<u64>,
+    ) -> Result<HashDigest, FileHashError> {
         let mut hashers = [Hasher::from(HashAlgorithm::Sha256)];
         if url.scheme() == "file" {
             let path = url.to_file_path().map_err(|()| FileHashError::UrlToPath)?;
@@ -61,10 +67,13 @@ impl RegistryClient {
                 .bytes_stream()
                 .map_err(std::io::Error::other)
                 .into_async_read();
-            HashReader::new(reader.compat(), &mut hashers)
-                .finish()
-                .await
-                .map_err(|err| FileHashError::StreamFile(Box::new(url.clone()), err))?;
+            with_download_limit(reader, download_limit, 0, url, async |reader| {
+                HashReader::new(reader.compat(), &mut hashers)
+                    .finish()
+                    .await
+                    .map_err(|err| FileHashError::StreamFile(Box::new(url.clone()), err))
+            })
+            .await?;
         }
         let [hasher] = hashers;
         Ok(HashDigest::from(hasher))
