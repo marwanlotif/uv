@@ -354,7 +354,6 @@ impl<'a, Context: BuildContext> DistributionDatabase<'a, Context> {
                     &wheel.file.location,
                     self.client.index_locations(),
                 )?;
-                let size = wheel.file.size;
                 // Create a cache entry for the wheel.
                 let wheel_entry = self.build_context.cache().entry(
                     CacheBucket::Wheels,
@@ -381,6 +380,7 @@ impl<'a, Context: BuildContext> DistributionDatabase<'a, Context> {
                 }
 
                 // Download and unzip.
+                let download_limit = wheel.download_limit(self.build_context.locations());
                 let hashes = ArtifactHashPolicy::for_registry(
                     hashes,
                     request.is_proxy,
@@ -391,7 +391,7 @@ impl<'a, Context: BuildContext> DistributionDatabase<'a, Context> {
                         request.url.clone(),
                         Some(request.index),
                         &wheel.filename,
-                        size,
+                        download_limit,
                         &wheel_entry,
                         dist,
                         hashes.clone(),
@@ -431,7 +431,7 @@ impl<'a, Context: BuildContext> DistributionDatabase<'a, Context> {
                                 request.url,
                                 Some(request.index),
                                 &wheel.filename,
-                                size,
+                                download_limit,
                                 &wheel_entry,
                                 dist,
                                 hashes,
@@ -826,6 +826,17 @@ impl<'a, Context: BuildContext> DistributionDatabase<'a, Context> {
             .await
     }
 
+    /// Sizes from `pylock.toml` must match exactly, including on cache hits.
+    fn required_wheel_size(dist: &BuiltDist) -> Option<u64> {
+        match dist {
+            BuiltDist::Registry(dist) if dist.best_wheel().size_is_authoritative => {
+                dist.best_wheel().file.size
+            }
+            BuiltDist::DirectUrl(wheel) => wheel.size,
+            BuiltDist::Registry(_) | BuiltDist::Path(_) | BuiltDist::GitPath(_) => None,
+        }
+    }
+
     fn can_reuse_wheel(
         &self,
         archive: &Archive,
@@ -859,29 +870,18 @@ impl<'a, Context: BuildContext> DistributionDatabase<'a, Context> {
     }
 
     /// Stream a wheel from a URL, unzipping it into the cache as it's downloaded.
-    ///
-    /// Note that `progress_size_hint` is a size hint for the progress reporter,
-    /// and is not guaranteed to be the true size of the wheel if/when fetched from the
-    /// origin.
     async fn stream_wheel(
         &self,
         url: SafeUrl,
         index: Option<&IndexUrl>,
         filename: &WheelFilename,
-        progress_size_hint: Option<u64>,
+        download_limit: Option<u64>,
         wheel_entry: &CacheEntry,
         dist: &BuiltDist,
         hashes: ArtifactHashPolicy<'_>,
         output_hash: Option<HashAlgorithm>,
     ) -> Result<Archive, Error> {
-        // Sometimes we can promote the size hint to a trusted effective size.
-        let expected_size = match dist {
-            BuiltDist::Registry(dist) if dist.best_wheel().size_is_authoritative => {
-                progress_size_hint
-            }
-            BuiltDist::DirectUrl(_) => progress_size_hint,
-            _ => None,
-        };
+        let expected_size = Self::required_wheel_size(dist);
 
         // Acquire an advisory lock, to guard against concurrent writes.
         let _lock = Self::lock_wheel(wheel_entry, filename).await?;
@@ -893,7 +893,7 @@ impl<'a, Context: BuildContext> DistributionDatabase<'a, Context> {
             async {
                 let verifier = hashes.for_download(wheel_index_hashes(dist));
 
-                let progress_size_hint = progress_size_hint.or_else(|| content_length(&response));
+                let progress_size_hint = download_limit.or_else(|| content_length(&response));
 
                 let progress = self.reporter.as_ref().map(|reporter| {
                     (
@@ -919,7 +919,7 @@ impl<'a, Context: BuildContext> DistributionDatabase<'a, Context> {
                 .map_err(Error::CacheWrite)?;
 
                 let (mut extracted, actual_size) =
-                    with_download_limit(reader, expected_size, 0, dist, async |reader| {
+                    with_download_limit(reader, download_limit, 0, dist, async |reader| {
                         let mut hasher = HashReader::new(reader.compat(), &mut hashers);
                         let extracted = match progress {
                             Some((reporter, progress)) => {
@@ -1029,29 +1029,18 @@ impl<'a, Context: BuildContext> DistributionDatabase<'a, Context> {
     }
 
     /// Download a wheel from a URL, then unzip it into the cache.
-    ///
-    /// Note that, like [`Self::stream_wheel`], `progress_size_hint` is
-    /// a size hint for the progress reporter, and is not guaranteed to be the size
-    /// of the wheel if/when fetched from the origin.
     async fn download_wheel(
         &self,
         url: SafeUrl,
         index: Option<&IndexUrl>,
         filename: &WheelFilename,
-        progress_size_hint: Option<u64>,
+        download_limit: Option<u64>,
         wheel_entry: &CacheEntry,
         dist: &BuiltDist,
         hashes: ArtifactHashPolicy<'_>,
         output_hash: Option<HashAlgorithm>,
     ) -> Result<Archive, Error> {
-        // Sometimes we can promote the size hint to a trusted effective size.
-        let expected_size = match dist {
-            BuiltDist::Registry(dist) if dist.best_wheel().size_is_authoritative => {
-                progress_size_hint
-            }
-            BuiltDist::DirectUrl(_) => progress_size_hint,
-            _ => None,
-        };
+        let expected_size = Self::required_wheel_size(dist);
 
         // Acquire an advisory lock, to guard against concurrent writes.
         let _lock = Self::lock_wheel(wheel_entry, filename).await?;
@@ -1067,7 +1056,7 @@ impl<'a, Context: BuildContext> DistributionDatabase<'a, Context> {
                 &download_url,
                 retry_state,
                 filename,
-                progress_size_hint,
+                download_limit,
                 expected_size,
                 wheel_entry,
                 dist,
@@ -1157,7 +1146,7 @@ impl<'a, Context: BuildContext> DistributionDatabase<'a, Context> {
         url: &SafeUrl,
         retry_state: &mut RetryState,
         filename: &WheelFilename,
-        progress_size_hint: Option<u64>,
+        download_limit: Option<u64>,
         expected_size: Option<u64>,
         wheel_entry: &CacheEntry,
         dist: &BuiltDist,
@@ -1175,7 +1164,7 @@ impl<'a, Context: BuildContext> DistributionDatabase<'a, Context> {
 
         let verifier = hashes.for_download(wheel_index_hashes(dist));
 
-        let progress_size_hint = progress_size_hint.or_else(|| content_length(&response));
+        let progress_size_hint = download_limit.or_else(|| content_length(&response));
         let mut download_size = content_length(&response).or(expected_size);
         let strong_etag = response
             .headers()
@@ -1263,7 +1252,7 @@ impl<'a, Context: BuildContext> DistributionDatabase<'a, Context> {
             // Keep the byte count even when the copy fails so we can resume an interrupted response.
             let (copy_result, response_size) = with_download_limit(
                 reader,
-                expected_size,
+                download_limit,
                 bytes_retrieved,
                 dist,
                 async |reader| {

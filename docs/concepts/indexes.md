@@ -452,8 +452,9 @@ approach to caching headers, i.e., setting `api = "max-age=600"` and
 
 ### Ignoring incorrect file sizes
 
-When generating a `pylock.toml` file, uv includes file sizes reported by the index. If an index
-reports incorrect sizes, set `ignore-file-sizes = true` to omit them from the generated file.
+By default, uv stops downloading a wheel or source distribution if it exceeds the size reported by
+the index. If an index reports incorrect sizes, set `ignore-file-sizes = true` for that index.
+uv will still verify hashes.
 
 ```toml
 [[tool.uv.index]]
@@ -462,6 +463,9 @@ url = "https://internal.example.com/simple"
 ignore-file-sizes = true
 ```
 
+You can change this setting without regenerating `uv.lock`.
+
+When generating a `pylock.toml` file, uv omits sizes for indexes with `ignore-file-sizes = true`.
 The setting does not affect how uv checks sizes when installing from `pylock.toml`.
 
 ### Requiring a hash algorithm
